@@ -1,0 +1,11 @@
+# your private keys
+.env
+
+# private work folders (your recordings, downloads, rendered videos)
+projects/
+
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+.DS_Store

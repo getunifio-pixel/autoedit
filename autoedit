@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# autoedit launcher. Finds a Python that has faster-whisper and runs autoedit.py.
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+
+pick_python() {
+  local c
+  for c in "$DIR/.venv/bin/python" \
+           "$AUTOEDIT_PYTHON" \
+           "$HOME/Library/Application Support/Overnight/workbench/bin/python" \
+           "$(command -v python3 2>/dev/null || true)" \
+           "$(command -v python 2>/dev/null || true)"; do
+    if [ -n "$c" ] && [ -x "$c" ]; then
+      if "$c" -c "import faster_whisper" >/dev/null 2>&1; then
+        echo "$c"
+        return 0
+      fi
+    fi
+  done
+  # No Python with faster-whisper: return the first Python that exists, for a clear error later.
+  for c in "$AUTOEDIT_PYTHON" \
+           "$(command -v python3 2>/dev/null || true)" \
+           "$(command -v python 2>/dev/null || true)"; do
+    if [ -n "$c" ] && [ -x "$c" ]; then
+      echo "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+PY="$(pick_python || true)"
+if [ -z "$PY" ]; then
+  echo "autoedit: I cannot find Python on this computer."
+  echo "Install Python 3 from https://www.python.org/downloads/ and run this command again."
+  exit 1
+fi
+
+exec "$PY" "$DIR/autoedit.py" "$@"
