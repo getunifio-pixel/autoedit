@@ -17,26 +17,39 @@ from common import (
 
 MIN_CLEAN_START = 5.0      # the first 5 seconds stay clean
 CAPTION_SECONDS = 2.5      # a date caption is on screen this long
-MIN_SHOT = 3.0             # an image or b-roll clip lasts 3 to 6 seconds
+MIN_SHOT = 3.0             # an image, b-roll clip or person picture lasts 3 to 6 seconds
 MAX_SHOT = 6.0
-ALLOWED_TYPES = ("image", "broll", "date_caption")
+ALLOWED_TYPES = ("image", "broll", "person", "date_caption")
+SCREEN_TYPES = ("image", "broll", "person")
 
-SYSTEM_PROMPT = """You plan visuals for a narrated video about a real story.
-You get the narration as timed lines (in seconds). Choose where images, b-roll clips and date captions go.
+SYSTEM_PROMPT = """You plan the basic visuals for a narrated video about a real story.
+You get the narration as timed lines (in seconds). Keep it simple and useful. Do the basics, no more:
+dates, places, people, and a clear picture for what is being said.
 
 Return ONLY JSON, no other text, in this shape:
 {"shots": [
   {"start": 6.2, "end": 10.0, "type": "image", "query": "coal mining town 1980s", "reason": "short reason"},
-  {"start": 10.0, "end": 12.5, "type": "date_caption", "caption": "March 14, 1989", "reason": "short reason"}
+  {"start": 10.0, "end": 13.0, "type": "broll", "query": "Houston Texas skyline", "reason": "short reason"},
+  {"start": 13.0, "end": 15.5, "type": "date_caption", "caption": "March 14, 1989", "reason": "short reason"},
+  {"start": 16.0, "end": 20.0, "type": "person", "name": "Elon Musk", "query": "Elon Musk portrait", "reason": "short reason"}
 ]}
 
+The four types:
+- "date_caption": a short on-screen caption. Add one EVERY time the speaker says a specific date, a year, or a place (a city, country, region or named landmark).
+  "caption" is the date, year or place exactly as said, short and clean (for example "March 14, 1989", "Krakow, Poland", "2001"). It lasts about 2.5 seconds.
+- "broll": a short video clip from a stock library. Use it when the speaker says a place, especially lines like "Welcome to Houston" or "we moved to Warsaw":
+  add a broll of that place at that moment, with "query" naming the place (for example "Houston Texas skyline" or "Krakow old town Poland").
+  Also use broll for an action that moves (a machine running, a city street, a train).
+- "image": a still photo for a concrete thing in the words (an object, a place, a job, a time period). "query" is 2 to 5 plain English words that describe what is seen, for a stock photo search.
+- "person": when the speaker says a person's name (first and last name, or a well-known single name), add a person picture at that moment.
+  "name" is the person's name as said (for example "Zbigniew Kowalczyk"). "query" is a stock photo search for a picture of that person, for example "Zbigniew Kowalczyk portrait".
+
 Rules you MUST follow:
-- type is one of: "image", "broll", "date_caption".
-- image: a still photo. broll: a short video clip. Both need "query": 2 to 5 plain English words that describe what is seen, for a stock photo or video search (for example "old radio repair shop", "night city skyline", "man typing laptop").
-- date_caption: needs "caption": the date, year or place exactly as it is said, short and clean (for example "March 14, 1989", "Krakow, Poland", "1989"). Add a date_caption EVERY time the speaker says a specific date, year or place (a city, country or named location).
-- Add an image or a broll clip roughly every 6 to 10 seconds, where the words describe something you can show. Mix images and broll sensibly.
-- Each image or broll lasts 3 to 6 seconds (end minus start). A date_caption lasts about 2.5 seconds.
-- Never let two entries overlap. Entries must be in time order.
+- Do only these basics. Do NOT plan product shots, sales or ad visuals, sponsored content, logos, or abstract metaphors.
+- Add an image or broll roughly every 6 to 10 seconds where the words describe something you can show.
+- Add a date_caption at every date, year or place that is said. It is an overlay, so it MAY overlap an image or broll at the same time (it appears on top, lower left).
+- Screen visuals (image, broll, person) must NEVER overlap each other. Keep them in time order.
+- Each image, broll or person lasts 3 to 6 seconds (end minus start). A date_caption lasts about 2.5 seconds.
 - Leave the first 5 seconds empty: every start must be 5.0 or later.
 - Every time is inside the recording: start and end between 0 and the recording duration.
 - Match each visual to what is said at that time. Use start times from the timed lines.
@@ -156,6 +169,7 @@ def _extract_entries(content):
         pos = text.find(ch)
         if pos > 0:
             candidates.append(text[pos:])
+    data = None
     for cand in candidates:
         try:
             data = json.loads(cand)
@@ -198,6 +212,14 @@ def _spoken_text(transcript, start, end):
     return " ".join(words).strip(" ,.!?;:-")
 
 
+def _item_label(entry):
+    if entry["type"] == "date_caption":
+        return f"date_caption '{entry['caption']}'"
+    if entry["type"] == "person":
+        return f"person '{entry['name']}'"
+    return f"{entry['type']} '{entry['query']}'"
+
+
 def normalize_entries(raw_entries, duration, transcript, log):
     """Clean the AI's plan and enforce the rules. Returns the shot list."""
     end_limit = float(duration or transcript.get("duration") or 0)
@@ -206,11 +228,16 @@ def normalize_entries(raw_entries, duration, transcript, log):
         if not isinstance(e, dict):
             log.line(f"SKIPPED entry {n}: it is not an object with start, end, type.")
             continue
-        typ = str(e.get("type", "")).strip().lower().replace("-", "_")
+        typ = str(e.get("type", "")).strip().lower().replace("-", "_").replace(" ", "_")
         if typ == "b_roll":
             typ = "broll"
+        if typ == "date":
+            typ = "date_caption"
+        if typ == "cutout":
+            typ = "person"
         if typ not in ALLOWED_TYPES:
-            log.line(f"SKIPPED entry {n}: unknown type '{e.get('type')}' (use image, broll or date_caption).")
+            log.line(f"SKIPPED entry {n}: unknown type '{e.get('type')}' "
+                     "(use image, broll, person or date_caption).")
             continue
         try:
             start = float(e.get("start"))
@@ -233,6 +260,27 @@ def normalize_entries(raw_entries, duration, transcript, log):
                 "reason": reason,
             }
             entry["end"] = round(entry["start"] + CAPTION_SECONDS, 2)
+        elif typ == "person":
+            name = str(e.get("name") or e.get("person") or "").strip()
+            query = str(e.get("query") or e.get("search_query") or "").strip()
+            if not name:
+                name = query
+            if not name:
+                log.line(f"SKIPPED person at {start:.1f}s: it has no name.")
+                continue
+            if not query:
+                query = f"{name} portrait"
+            if not (end > start):
+                log.line(f"SKIPPED person '{name}' at {start:.1f}s: end time is not after start time.")
+                continue
+            entry = {
+                "start": round(start, 2),
+                "end": round(end, 2),
+                "type": "person",
+                "name": name,
+                "query": query,
+                "reason": reason,
+            }
         else:
             query = str(e.get("query") or e.get("search_query") or "").strip()
             if not query:
@@ -252,10 +300,11 @@ def normalize_entries(raw_entries, duration, transcript, log):
 
     items.sort(key=lambda x: (x["start"], x["end"]))
     placed = []
-    prev_end = 0.0
+    last_screen_end = 0.0
+    last_caption_end = 0.0
     for entry in items:
         typ = entry["type"]
-        what = entry.get("caption") if typ == "date_caption" else entry.get("query")
+        what = entry.get("caption") if typ == "date_caption" else (entry.get("name") or entry.get("query"))
 
         # Keep the first 5 seconds clean.
         if entry["start"] < MIN_CLEAN_START:
@@ -280,7 +329,7 @@ def normalize_entries(raw_entries, duration, transcript, log):
                 continue
             log.line(f"ADJUSTED {typ} '{what}': shortened to end with the recording at {end_limit:.1f}s.")
 
-        # Image and b-roll clips last 3 to 6 seconds.
+        # Images, b-roll clips and person pictures last 3 to 6 seconds.
         if typ != "date_caption":
             length = entry["end"] - entry["start"]
             if length > MAX_SHOT:
@@ -290,18 +339,29 @@ def normalize_entries(raw_entries, duration, transcript, log):
                 entry["end"] = round(entry["start"] + MIN_SHOT, 2)
                 log.line(f"ADJUSTED {typ} '{what}': lengthened from {length:.1f}s to {MIN_SHOT:.1f}s.")
 
-        # Never overlap an earlier visual.
-        if entry["start"] < prev_end - 0.001:
-            log.line(f"SKIPPED {typ} '{what}' at {entry['start']:.1f}s: it overlaps the visual before it "
-                     f"(which ends at {prev_end:.1f}s).")
-            continue
-        prev_end = entry["end"]
+        # Screen visuals never overlap each other. Captions are overlays and may sit over a visual.
+        if typ == "date_caption":
+            if entry["start"] < last_caption_end - 0.001:
+                log.line(f"SKIPPED {typ} '{what}' at {entry['start']:.1f}s: it overlaps the caption before it "
+                         f"(which ends at {last_caption_end:.1f}s).")
+                continue
+            last_caption_end = entry["end"]
+        else:
+            if entry["start"] < last_screen_end - 0.001:
+                log.line(f"SKIPPED {typ} '{what}' at {entry['start']:.1f}s: it overlaps the visual before it "
+                         f"(which ends at {last_screen_end:.1f}s).")
+                continue
+            last_screen_end = entry["end"]
         placed.append(entry)
 
+    placed.sort(key=lambda x: (x["start"], x["end"]))
     for entry in placed:
         if entry["type"] == "date_caption":
             log.line(f"PLACED date_caption {entry['start']:.2f}s-{entry['end']:.2f}s "
                      f"caption='{entry['caption']}' reason='{entry['reason']}'")
+        elif entry["type"] == "person":
+            log.line(f"PLACED person {entry['start']:.2f}s-{entry['end']:.2f}s name='{entry['name']}' "
+                     f"query='{entry['query']}' reason='{entry['reason']}'")
         else:
             log.line(f"PLACED {entry['type']} {entry['start']:.2f}s-{entry['end']:.2f}s "
                      f"query='{entry['query']}' reason='{entry['reason']}'")
@@ -317,7 +377,8 @@ def make_plan(transcript, log):
         {"role": "user", "content": _build_user_prompt(transcript)},
     ])
     raw = _extract_entries(content)
-    log.line(f"The AI model sent {len(raw)} entr{'y' if len(raw) == 1 else 'ies'}. Checking them against your rules...")
+    log.line(f"The AI model sent {len(raw)} entr{'y' if len(raw) == 1 else 'ies'}. "
+             "Checking them against your rules...")
     return normalize_entries(raw, transcript.get("duration"), transcript, log)
 
 
@@ -339,5 +400,6 @@ def run_plan_command(recording_text, script_text=None, fresh=False):
     save_json(shotlist_path, shots)
     log.line(f"Saved {len(shots)} visual(s) to {shotlist_path}")
     log.line("You can edit this file: change or delete entries, save it, then run: autoedit render")
+    log.line("For a Final Cut Pro project to keep editing: autoedit fcp")
 
     fetch_all(project, log, reset=True)

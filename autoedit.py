@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""autoedit - add images, b-roll clips and date captions to a recording.
+"""autoedit - add images, b-roll clips, people cutouts and date captions to a recording.
 
 Commands:
   autoedit transcribe <recording> [--script script.txt]   (step 1 only)
   autoedit plan <recording> [--script script.txt]         (steps 1 to 3)
-  autoedit render                                         (step 4, from shotlist.json)
-  autoedit preview                                        (step 4, first 60 seconds only)
+  autoedit render                                         (step 4: full video from shotlist.json)
+  autoedit preview                                        (step 4: first 60 seconds only)
+  autoedit fcp                                            (step 5: Final Cut Pro project from shotlist.json)
 """
 
 import argparse
@@ -21,7 +22,7 @@ from common import AutoEditError  # noqa: E402
 def build_parser():
     p = argparse.ArgumentParser(
         prog="autoedit",
-        description="Add images, b-roll and date captions to a recording of you reading a script.",
+        description="Add images, b-roll, people cutouts and date captions to a recording of you reading a script.",
     )
     sub = p.add_subparsers(dest="command", metavar="command")
 
@@ -37,6 +38,7 @@ def build_parser():
 
     sub.add_parser("render", help="build the final video from the current shotlist.json (step 4)")
     sub.add_parser("preview", help="build only the first 60 seconds, to check quickly (step 4)")
+    sub.add_parser("fcp", help="write a Final Cut Pro project (final.fcpxml) from shotlist.json (step 5)")
     return p
 
 
@@ -60,6 +62,9 @@ def main(argv=None):
         elif args.command == "preview":
             from render import run_render_command
             run_render_command(preview=True)
+        elif args.command == "fcp":
+            from fcpxml import run_fcp_command
+            run_fcp_command()
     except AutoEditError as e:
         print()
         print("ERROR: " + str(e), file=sys.stderr)

@@ -138,7 +138,7 @@ code.inl.dark {
 .kicker-dot { width: 9px; height: 9px; border-radius: 2px; background: var(--accent); transform: rotate(45deg); }
 
 .hero h1 {
-  font-size: clamp(2.7rem, 5.6vw, 4.5rem);
+  font-size: clamp(2.7rem, 5.2vw, 4rem);
   line-height: 1.02; letter-spacing: -0.025em; margin-bottom: 22px;
 }
 .hero h1 em {
@@ -443,3 +443,52 @@ kbd {
   html { scroll-behavior: auto; }
   * { transition: none !important; }
 }
+
+/* ---------- hero cutout figure ---------- */
+
+.cutout {
+  position: absolute; right: 15%; bottom: 0; width: 15%; height: 46%;
+  background: #1a2b25;
+  border-radius: 42% 42% 0 0 / 34% 34% 0 0;
+}
+.cutout::before {
+  content: ""; position: absolute; left: 50%; top: -42%;
+  width: 62%; aspect-ratio: 1; transform: translateX(-50%);
+  border-radius: 50%; background: var(--gold);
+  box-shadow: 0 0 0 4px rgba(246, 241, 231, 0.9);
+}
+.clip.cut { background: #2f2a24; color: var(--gold); }
+
+/* ---------- Final Cut Pro section ---------- */
+
+.fcp { background: var(--paper-2); border-top: 1px solid var(--line); }
+.fcp .section-intro { max-width: 48em; }
+
+.fcp-grid {
+  list-style: none; padding: 0; margin: 40px 0 0;
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px;
+}
+.fcp-grid li {
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 24px 24px 22px;
+}
+.fcp-grid h3 { font-size: 1.32rem; margin-bottom: 8px; }
+.fcp-grid p { font-size: 0.96rem; color: var(--muted); }
+
+.fcp-steps {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px;
+  margin-top: 38px; padding-top: 28px; border-top: 1px solid var(--line);
+}
+.fcp-steps .num { display: inline-block; margin-bottom: 8px; }
+.fcp-steps h3 { font-size: 1.15rem; margin-bottom: 6px; }
+.fcp-steps p { font-size: 0.92rem; color: var(--muted); }
+
+.dark-fine { margin-top: 26px; font-size: 0.9rem; color: var(--muted); max-width: 52em; }
+
+@media (max-width: 960px) {
+  .fcp-grid { grid-template-columns: 1fr; }
+  .fcp-steps { grid-template-columns: 1fr; gap: 18px; }
+}
+
+.fcp-fine { margin-top: 26px; max-width: 52em; color: var(--muted); font-size: 0.92rem; }
+.fcp-fine .inl { white-space: normal; word-break: normal; }

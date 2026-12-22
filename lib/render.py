@@ -1,7 +1,6 @@
 """Step 4: build the final 1920x1080 mp4 with FFmpeg from shotlist.json."""
 
 import json
-import re
 from pathlib import Path
 
 from common import (
@@ -21,7 +20,8 @@ CAPTION_SECONDS = 2.5
 CAPTION_FADE = 0.4
 PREVIEW_SECONDS = 60.0
 BG_COLOR = "0x101418"
-ALLOWED_TYPES = ("image", "broll", "date_caption")
+ALLOWED_TYPES = ("image", "broll", "person", "date_caption")
+SCREEN_TYPES = ("image", "broll", "person")
 
 FONT_CANDIDATES = [
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
@@ -73,9 +73,29 @@ def _probe_streams(recording):
     return {"audio": audio if has_audio else None, "video": video}
 
 
-def _filter_path(path):
-    """Escape a path for use inside an FFmpeg filter option."""
-    return str(path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+def _has_alpha(path):
+    """True when the picture is a PNG/WebP cutout with transparency."""
+    try:
+        ffprobe = find_program("ffprobe", "FFPROBE_PATH")
+    except AutoEditError:
+        return False
+    ok, out, _ = run_command(
+        [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt",
+         "-of", "default=nw=1:nk=1", str(path)],
+        "ffprobe",
+    )
+    if not ok:
+        return False
+    pf = out.strip().lower()
+    return any(mark in pf for mark in ("rgba", "bgra", "argb", "abgr", "yuva", "ya8", "ya16", "gbrap", "pal8"))
+
+
+def _what(entry):
+    if entry["type"] == "date_caption":
+        return entry.get("caption")
+    if entry["type"] == "person":
+        return entry.get("name") or entry.get("query")
+    return entry.get("query")
 
 
 def _usable_shots(shots, limit, log, window_name):
@@ -85,11 +105,16 @@ def _usable_shots(shots, limit, log, window_name):
         if not isinstance(e, dict):
             log.line(f"SKIPPED entry {pos}: it is not an object with start, end and type.")
             continue
-        typ = str(e.get("type", "")).strip().lower().replace("-", "_")
+        typ = str(e.get("type", "")).strip().lower().replace("-", "_").replace(" ", "_")
         if typ == "b_roll":
             typ = "broll"
+        if typ == "date":
+            typ = "date_caption"
+        if typ == "cutout":
+            typ = "person"
         if typ not in ALLOWED_TYPES:
-            log.line(f"SKIPPED entry {pos}: unknown type '{e.get('type')}' (use image, broll or date_caption).")
+            log.line(f"SKIPPED entry {pos}: unknown type '{e.get('type')}' "
+                     "(use image, broll, person or date_caption).")
             continue
         try:
             start = float(e.get("start"))
@@ -105,6 +130,17 @@ def _usable_shots(shots, limit, log, window_name):
                 continue
             item = {"pos": pos, "start": round(start, 2), "end": round(start + CAPTION_SECONDS, 2),
                     "type": typ, "caption": caption, "reason": reason}
+        elif typ == "person":
+            name = str(e.get("name") or e.get("person") or e.get("query") or "").strip()
+            query = str(e.get("query") or "").strip() or f"{name} portrait"
+            if not name:
+                log.line(f"SKIPPED person at {start:.1f}s: it has no name.")
+                continue
+            if not (end > start):
+                log.line(f"SKIPPED person '{name}' at {start:.1f}s: end time is not after start time.")
+                continue
+            item = {"pos": pos, "start": round(start, 2), "end": round(end, 2),
+                    "type": typ, "name": name, "query": query, "reason": reason}
         else:
             query = str(e.get("query") or "").strip()
             if not query:
@@ -119,10 +155,11 @@ def _usable_shots(shots, limit, log, window_name):
 
     items.sort(key=lambda x: (x["start"], x["end"]))
     kept = []
-    prev_end = 0.0
+    last_screen_end = 0.0
+    last_caption_end = 0.0
     for item in items:
         typ = item["type"]
-        what = item.get("caption") if typ == "date_caption" else item.get("query")
+        what = _what(item)
         if item["start"] < 0:
             log.line(f"SKIPPED {typ} '{what}': it starts before the recording begins.")
             continue
@@ -136,12 +173,21 @@ def _usable_shots(shots, limit, log, window_name):
                 log.line(f"SKIPPED {typ} '{what}': too close to the end ({limit:.1f}s).")
                 continue
             log.line(f"ADJUSTED {typ} '{what}': shortened to end at {limit:.1f}s.")
-        if item["start"] < prev_end - 0.001:
-            log.line(f"SKIPPED {typ} '{what}' at {item['start']:.1f}s: it overlaps the visual before it "
-                     f"(which ends at {prev_end:.1f}s).")
-            continue
-        prev_end = item["end"]
+        # Screen visuals never overlap each other. Date captions are overlays and may sit on top.
+        if typ == "date_caption":
+            if item["start"] < last_caption_end - 0.001:
+                log.line(f"SKIPPED {typ} '{what}' at {item['start']:.1f}s: it overlaps the caption before it "
+                         f"(which ends at {last_caption_end:.1f}s).")
+                continue
+            last_caption_end = item["end"]
+        else:
+            if item["start"] < last_screen_end - 0.001:
+                log.line(f"SKIPPED {typ} '{what}' at {item['start']:.1f}s: it overlaps the visual before it "
+                         f"(which ends at {last_screen_end:.1f}s).")
+                continue
+            last_screen_end = item["end"]
         kept.append(item)
+    kept.sort(key=lambda x: (x["start"], x["end"]))
     return kept
 
 
@@ -163,7 +209,7 @@ def _build_filter_script(final_entries, input_index, has_video, audio_only, out_
         )
     current = "base"
 
-    # Full-screen visuals, cut in at their start time and back out at their end time.
+    # Visuals: full-screen photos and clips, and cutouts of people over the speaker.
     k = 0
     for e in final_entries:
         if e["type"] == "date_caption":
@@ -173,8 +219,22 @@ def _build_filter_script(final_entries, input_index, has_video, audio_only, out_
         d = e["end"] - e["start"]
         dur = f"{d:.3f}"
         shift = f"setpts=PTS-STARTPTS+{e['start']:.3f}/TB"
-        if e["type"] == "image" and audio_only:
-            # Slow zoom for still images over an audio-only recording.
+        if e["type"] == "person" and e.get("cutout"):
+            # A cutout (transparent PNG) stands in the lower right corner, over you.
+            chain = (
+                f"[{idx}:v]scale=900:640:force_original_aspect_ratio=decrease,fps={FPS},"
+                f"format=rgba,trim=duration={dur},{shift}[vis{k}]"
+            )
+            lines.append(chain)
+            out = f"v{k}"
+            lines.append(
+                f"[{current}][vis{k}]overlay=x=W-w-100:y=H-h:format=auto:"
+                f"enable='between(t,{e['start']:.3f},{e['end']:.3f})':eof_action=pass[{out}]"
+            )
+            current = out
+            continue
+        if e["type"] in ("image", "person") and audio_only:
+            # Slow zoom for still pictures over an audio-only recording.
             chain = (
                 f"[{idx}:v]scale={WIDTH * 2}:{HEIGHT * 2}:force_original_aspect_ratio=increase,"
                 f"crop={WIDTH * 2}:{HEIGHT * 2},fps={FPS},setsar=1,format=yuv420p,"
@@ -220,6 +280,11 @@ def _build_filter_script(final_entries, input_index, has_video, audio_only, out_
     return ";".join(lines), current
 
 
+def _filter_path(path):
+    """Escape a path for use inside an FFmpeg filter option."""
+    return str(path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+
+
 def run_render_command(preview=False):
     project = get_current()
     log = RunLog(project)
@@ -249,27 +314,33 @@ def run_render_command(preview=False):
 
     # 1. Check the shot list (the user may have edited it by hand).
     candidates = _usable_shots(shots, limit, log, window_name=preview)
-    need = {e["pos"] for e in candidates if e["type"] in ("image", "broll")}
+    need = {e["pos"] for e in candidates if e["type"] in SCREEN_TYPES}
 
-    # 2. Make sure every image/broll entry has its asset file; fetch missing ones now.
+    # 2. Make sure every screen entry has its asset file; fetch missing ones now.
     from fetch import ensure_assets_for_render
     usable_assets = ensure_assets_for_render(project, shots, log, only_positions=need)
 
     final_entries = []
     for e in candidates:
-        if e["type"] in ("image", "broll"):
+        if e["type"] in SCREEN_TYPES:
             asset = shots[e["pos"] - 1].get("asset")
             if e["pos"] not in usable_assets or not asset or not (project / asset).exists():
-                what = e.get("query")
-                log.line(f"SKIPPED {e['type']} at {e['start']:.1f}s, query '{what}': it has no asset file "
+                what = _what(e)
+                log.line(f"SKIPPED {e['type']} '{what}' at {e['start']:.1f}s: it has no asset file "
                          "(the download was skipped or failed).")
                 continue
             e["asset"] = asset
+            if e["type"] == "person":
+                e["cutout"] = _has_alpha(project / asset)
         final_entries.append(e)
 
     for e in final_entries:
         if e["type"] == "date_caption":
             log.line(f"PLACED date_caption {e['start']:.2f}s-{e['end']:.2f}s caption='{e['caption']}'")
+        elif e["type"] == "person":
+            kind = "cutout" if e.get("cutout") else "picture"
+            log.line(f"PLACED person {e['start']:.2f}s-{e['end']:.2f}s name='{e['name']}' "
+                     f"({kind}) file={e['asset']}")
         else:
             log.line(f"PLACED {e['type']} {e['start']:.2f}s-{e['end']:.2f}s query='{e['query']}' file={e['asset']}")
 
@@ -311,10 +382,10 @@ def run_render_command(preview=False):
         if e["type"] == "date_caption":
             continue
         d = e["end"] - e["start"]
-        if e["type"] == "image":
-            inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{d:.3f}", "-i", e["asset"]]
-        else:
+        if e["type"] == "broll":
             inputs += ["-stream_loop", "-1", "-t", f"{d:.3f}", "-i", e["asset"]]
+        else:
+            inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{d:.3f}", "-i", e["asset"]]
         input_index[e["pos"]] = next_idx
         next_idx += 1
 
@@ -357,4 +428,5 @@ def run_render_command(preview=False):
         log.line("This is the first 60 seconds only. When it looks right, run: autoedit render")
     else:
         log.line("Open the file to watch it. To change a visual, edit shotlist.json and run autoedit render again.")
+        log.line("To keep editing in Final Cut Pro: autoedit fcp")
     return out_path

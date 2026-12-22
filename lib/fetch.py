@@ -1,6 +1,7 @@
-"""Step 3: find and download images and b-roll clips from Pexels."""
+"""Step 3: find and download images, b-roll clips and person pictures."""
 
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -10,6 +11,46 @@ from common import AutoEditError, env_get, load_json, save_json
 
 PEXELS_DEFAULT_BASE = "https://api.pexels.com"
 PER_PAGE = 8
+SCREEN_TYPES = ("image", "broll", "person")
+PEOPLE_EXT = (".png", ".jpg", ".jpeg", ".webp")
+
+PEOPLE_README = """Pictures of people go in this folder.
+
+Best: a cutout, that is a PNG with a transparent background.
+Name the file after the person, so autoedit uses it when the script says their name.
+Examples:
+  Elon Musk.png
+  elon_musk.png
+  Zbigniew Kowalczyk.png
+
+If there is no file here for a name in your script, autoedit searches Pexels for a photo instead.
+Files in this folder are never deleted or uploaded. They are only used in your videos.
+"""
+
+
+def _ensure_people_folder(project):
+    folder = Path(project) / "people"
+    folder.mkdir(parents=True, exist_ok=True)
+    readme = folder / "README.txt"
+    if not readme.exists():
+        readme.write_text(PEOPLE_README, encoding="utf-8")
+    return folder
+
+
+def _norm_name(text):
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+
+def _find_local_person(project, name):
+    """A picture or cutout in projects/<name>/people/ that matches the person's name."""
+    folder = Path(project) / "people"
+    want = _norm_name(name)
+    if not folder.exists() or not want:
+        return None
+    for f in sorted(folder.iterdir()):
+        if f.is_file() and f.suffix.lower() in PEOPLE_EXT and _norm_name(f.stem) == want:
+            return f
+    return None
 
 
 def _api_base():
@@ -68,12 +109,14 @@ def _pick_photo(results):
     photos = results.get("photos") or []
     if not photos:
         return None
+
     def score(p):
         w = int(p.get("width") or 0)
         h = int(p.get("height") or 0)
         landscape = w >= h
         big_enough = w >= 1600
         return (0 if landscape and big_enough else 1 if landscape else 2, abs(w - 1920) if w else 9999)
+
     photos = sorted(photos, key=score)
     for p in photos:
         src = p.get("src") or {}
@@ -100,10 +143,12 @@ def _pick_video(results):
         landscape = [f for f in mp4 if int(f.get("width") or 0) >= int(f.get("height") or 0)]
         if landscape:
             mp4 = landscape
+
         # Prefer the smallest file at 1920 wide or more; if only small files exist, take the biggest.
         def score(f):
             w = int(f.get("width") or 0)
             return (0 if w >= 1920 else 1, abs(w - 1920) if w else 9999)
+
         best = sorted(mp4, key=score)[0]
         user = v.get("user") or {}
         return {
@@ -137,14 +182,20 @@ def _download(url, dest):
 
 
 def _fetch_entry_to_asset(entry, project, position, key):
-    """Fetch one image or broll entry.
+    """Fetch (or find) the asset for one image, broll or person entry.
 
-    Returns (asset_relative_path, credit_dict, error_reason).
+    Returns (asset_relative_path, credit_dict_or_None, error_reason).
+    credit is None when a local picture from people/ is used.
     Hard API errors (bad key, no internet) raise AutoEditError.
     """
     typ = entry["type"]
-    query = entry["query"]
-    if typ == "image":
+    query = entry.get("query") or entry.get("name") or ""
+    if typ == "person":
+        local = _find_local_person(project, entry.get("name") or query)
+        if local is not None:
+            return f"people/{local.name}", None, None
+
+    if typ in ("image", "person"):
         results = _pexels_get("/v1/search", {"query": query, "per_page": PER_PAGE, "orientation": "landscape"}, key)
         found = _pick_photo(results)
         ext = ".jpg"
@@ -153,6 +204,8 @@ def _fetch_entry_to_asset(entry, project, position, key):
         found = _pick_video(results)
         ext = ".mp4"
     if not found:
+        if typ == "person":
+            return None, None, "no picture in the people folder and Pexels found nothing"
         return None, None, "Pexels found nothing for this search"
 
     assets_dir = Path(project) / "assets"
@@ -196,7 +249,7 @@ def _append_credit(project, credit):
 
 
 def fetch_all(project, log, reset=True):
-    """Download assets for every image and broll entry in shotlist.json."""
+    """Download assets for every image, broll and person entry in shotlist.json."""
     project = Path(project)
     shotlist_path = project / "shotlist.json"
     shots = load_json(shotlist_path)
@@ -208,6 +261,7 @@ def fetch_all(project, log, reset=True):
 
     log.step("Fetching assets")
     key = _get_key()
+    _ensure_people_folder(project)
     assets_dir = project / "assets"
     if reset and assets_dir.exists():
         for child in assets_dir.iterdir():
@@ -218,12 +272,13 @@ def fetch_all(project, log, reset=True):
     if reset and credits_path.exists():
         credits_path.unlink()
 
-    downloaded = skipped = 0
+    downloaded = skipped = local_count = 0
     for position, entry in enumerate(shots, 1):
-        if not isinstance(entry, dict) or entry.get("type") not in ("image", "broll"):
+        if not isinstance(entry, dict) or entry.get("type") not in SCREEN_TYPES:
             continue
         typ = entry["type"]
         query = str(entry.get("query", ""))
+        name = entry.get("name")
         label = f"shot {position} ({typ} at {float(entry.get('start', 0)):.1f}s, query '{query}')"
         asset, credit, error = _fetch_entry_to_asset(entry, project, position, key)
         if error:
@@ -232,25 +287,33 @@ def fetch_all(project, log, reset=True):
             log.line(f"SKIPPED {label}: {error}.")
             continue
         entry["asset"] = asset
+        if credit is None:
+            local_count += 1
+            log.line(f"FOUND local picture for person '{name}': {asset}")
+            continue
         _append_credit(project, credit)
         downloaded += 1
         log.line(f"DOWNLOADED {label} -> {asset} (by {credit['creator']})")
 
     save_json(shotlist_path, shots)
-    log.line(f"Assets: {downloaded} downloaded, {skipped} skipped. Credits: {credits_path.name}")
+    log.line(f"Assets: {downloaded} downloaded, {local_count} local picture(s), {skipped} skipped. "
+             f"Credits: {credits_path.name}")
+    log.line(f"Your own people cutouts go in: {project / 'people'} "
+             "(PNG with transparent background, named after the person).")
 
 
 def ensure_assets_for_render(project, shots, log, only_positions=None):
-    """Before rendering: fetch any image/broll entry that has no asset file yet.
+    """Before rendering: fetch or find any image/broll/person entry that has no asset file yet.
 
-    Never stops the render because of one failed download: the entry is skipped and logged.
+    Never stops the work because of one failed download: the entry is skipped and logged.
     Returns the set of positions (1-based) that have a usable asset.
     """
     project = Path(project)
+    _ensure_people_folder(project)
     usable = set()
     missing = []
     for position, entry in enumerate(shots, 1):
-        if not isinstance(entry, dict) or entry.get("type") not in ("image", "broll"):
+        if not isinstance(entry, dict) or entry.get("type") not in SCREEN_TYPES:
             continue
         if only_positions is not None and position not in only_positions:
             continue
@@ -266,6 +329,18 @@ def ensure_assets_for_render(project, shots, log, only_positions=None):
         key = _get_key()
     except AutoEditError as e:
         log.line("Cannot download missing assets: " + str(e).splitlines()[0])
+        # A person entry may still have a local cutout even when Pexels is not set up.
+        for position in list(missing):
+            entry = shots[position - 1]
+            if entry.get("type") == "person":
+                local = _find_local_person(project, entry.get("name") or entry.get("query"))
+                if local is not None:
+                    entry["asset"] = f"people/{local.name}"
+                    usable.add(position)
+                    missing.remove(position)
+                    log.line(f"FOUND local picture for person '{entry.get('name')}': {entry['asset']}")
+        if missing:
+            save_json(project / "shotlist.json", shots)
         return usable
 
     for position in missing:
@@ -280,7 +355,11 @@ def ensure_assets_for_render(project, shots, log, only_positions=None):
             log.line(f"SKIPPED {label}: {error}.")
             continue
         entry["asset"] = asset
-        _append_credit(project, credit)
         usable.add(position)
-        log.line(f"DOWNLOADED missing asset for {label} -> {asset} (by {credit['creator']})")
+        if credit is None:
+            log.line(f"FOUND local picture for person '{entry.get('name')}': {asset}")
+        else:
+            _append_credit(project, credit)
+            log.line(f"DOWNLOADED missing asset for {label} -> {asset} (by {credit['creator']})")
+    save_json(project / "shotlist.json", shots)
     return usable
