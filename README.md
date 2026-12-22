@@ -5,6 +5,21 @@ Your voice plays untouched the whole way through. You can change the visual plan
 
 Everything runs on your own computer. Python and FFmpeg are the only programs you install.
 
+**Website (share this link):** https://autoedit-d0734i.freebuff.site
+
+## Quick start for macOS and Linux
+
+Paste this one line in Terminal and press Enter:
+
+```
+curl -fsSL https://raw.githubusercontent.com/getunifio-pixel/autoedit/main/install.sh | bash
+```
+
+It installs autoedit in `~/autoedit`, adds the `autoedit` command, sets up the Python packages in a private folder, and checks FFmpeg (it installs FFmpeg with Homebrew when Homebrew is there). Running it again later updates the code and keeps your `projects/` folder and `.env`.
+
+Then close Terminal, open a new one, and continue at **Section 3: Set up your keys**.
+The manual install steps are in Section 2 for Windows and for anyone who prefers to do it by hand.
+
 ---
 
 ## 1. What you need
@@ -19,7 +34,7 @@ Everything runs on your own computer. Python and FFmpeg are the only programs yo
 
 ---
 
-## 2. Install (once)
+## 2. Install by hand (once)
 
 ### Step 1: Get the autoedit folder
 
@@ -330,14 +345,16 @@ The `samples/` folder has a 54-second test recording (video and audio-only) with
 It uses a test pattern instead of a real face, so you can see the cuts clearly.
 
 ```
-autoedit plan samples/sample_60s.mp4 --script samples/sample_60s_script.txt
+autoedit plan ~/autoedit/samples/sample_60s.mp4 --script ~/autoedit/samples/sample_60s_script.txt
 autoedit preview
 ```
+
+If you installed by hand and the folder is not at `~/autoedit`, use your folder path instead.
 
 Then try the audio-only sample:
 
 ```
-autoedit plan samples/sample_audio.m4a --script samples/sample_60s_script.txt
+autoedit plan ~/autoedit/samples/sample_audio.m4a --script ~/autoedit/samples/sample_60s_script.txt
 autoedit preview
 ```
 
@@ -351,3 +368,4 @@ The sample uses the same AI and Pexels keys as your own recordings.
   `credits.txt` lists the creator and the source page for every asset. Sharing that credit is good practice.
 - The speech model is faster-whisper, running on your computer.
 - Your recording and your keys stay on your computer.
+- autoedit is free software under the MIT License (see `LICENSE`).

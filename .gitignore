@@ -9,3 +9,6 @@ projects/
 __pycache__/
 *.pyc
 .DS_Store
+
+# local Sites id
+site/SITE_ID.txt
